@@ -1,0 +1,150 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1"/>
+  <title>Dialer</title>
+  <script src="https://sdk.twilio.com/js/voice/v2/twilio.min.js"></script>
+  <style>
+    body{font-family:system-ui;margin:0;padding:14px;background:#f7f7fb}
+    .row{display:flex;gap:10px;flex-wrap:wrap}
+    input,select,button,textarea{padding:10px;border:1px solid #ddd;border-radius:10px;font-size:14px}
+    button{cursor:pointer}
+    .card{background:#fff;border:1px solid #eee;border-radius:14px;padding:12px;margin-top:10px}
+    .mut{opacity:.7}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="row">
+      <button id="btnToken">Token Al</button>
+      <button id="btnAvail">Available</button>
+      <button id="btnBreak">Break</button>
+      <span class="mut" id="status">-</span>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <select id="mode">
+        <option value="manual">Manuel</option>
+        <option value="auto">Otomatik</option>
+      </select>
+      <input id="campaignId" placeholder="CampaignId (auto için)" />
+      <input id="phone" placeholder="+49..." style="min-width:240px"/>
+      <button id="btnCall">Ara</button>
+      <button id="btnHang">Kapat</button>
+    </div>
+    <div class="mut" id="callInfo"></div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <input id="outcome" placeholder="Outcome (Meşgul/Ulaşılamadı...)" style="min-width:240px"/>
+      <input id="statusSel" placeholder="Status (Onaylandı/QC/Satış...)" style="min-width:240px"/>
+    </div>
+    <textarea id="notes" placeholder="Not..." rows="3" style="width:100%;margin-top:10px"></textarea>
+    <div class="row" style="margin-top:10px">
+      <button id="btnWrap">Kaydet + Devam Et</button>
+    </div>
+    <div class="mut" id="wrapInfo"></div>
+  </div>
+
+<script>
+  let device=null, activeCall=null;
+  let current={ callSid:null, leadId:null, campaignId:null, callType:"manual" };
+
+  function setStatus(t){ document.getElementById("status").textContent=t; }
+  function send(type,payload){ window.parent.postMessage({type,payload},"*"); }
+
+  window.addEventListener("message",(e)=>{
+    const msg=e.data;
+    if(!msg||!msg.type) return;
+
+    if(msg.type==="TOKEN"){
+      initDevice(msg.token);
+    }
+    if(msg.type==="NEXT_LEAD"){
+      const lead=msg.lead;
+      if(lead){
+        document.getElementById("phone").value = lead.phoneE164 || "";
+        current.leadId = lead._id;
+        current.campaignId = lead.campaignId;
+        document.getElementById("callInfo").textContent =
+          "Lead: " + (lead.data?.Ad||"") + " " + (lead.data?.Soyad||"") + " | " + (lead.data?.Şehir||"");
+      } else {
+        document.getElementById("callInfo").textContent = "Lead yok";
+      }
+    }
+  });
+
+  function initDevice(token){
+    try{
+      if(!window.Twilio||!Twilio.Device) throw new Error("Twilio SDK yok");
+      if(device) device.destroy();
+      device=new Twilio.Device(token,{logLevel:1});
+      device.on("registered",()=>setStatus("Device registered ✅"));
+      device.on("error",(err)=>setStatus("Device error: "+err.message));
+      device.on("incoming",(call)=>{
+        activeCall=call;
+        setStatus("Gelen çağrı…");
+        call.accept();
+      });
+      device.register();
+      setStatus("Register çağrıldı…");
+    }catch(err){
+      setStatus("Init hata: "+(err.message||err));
+    }
+  }
+
+  document.getElementById("btnToken").onclick=()=>send("GET_TOKEN");
+  document.getElementById("btnAvail").onclick=()=>send("SET_PRESENCE",{status:"available"});
+  document.getElementById("btnBreak").onclick=()=>send("SET_PRESENCE",{status:"break"});
+
+  document.getElementById("btnCall").onclick=()=>{
+    if(!device) return setStatus("Önce Token Al");
+    const mode=document.getElementById("mode").value;
+    current.callType=mode;
+
+    if(mode==="auto"){
+      const cid=document.getElementById("campaignId").value.trim();
+      if(!cid) return alert("Auto için campaignId gir");
+      current.campaignId=cid;
+      current.leadId=null;
+      send("GET_NEXT_LEAD",{campaignId:cid});
+      setStatus("Lead geldiğinde Ara'ya bas");
+      return;
+    }
+
+    const phone=document.getElementById("phone").value.trim();
+    if(!phone) return setStatus("Numara gir");
+
+    setStatus("Aranıyor…");
+    activeCall=device.connect({ leadPhone: phone });
+
+    activeCall.on("accept",()=>setStatus("Çağrı başladı ✅"));
+    activeCall.on("disconnect",()=>setStatus("Çağrı bitti"));
+
+    setTimeout(()=>{
+      const sid=activeCall?.parameters?.CallSid||null;
+      current.callSid=sid;
+      send("LOG_CALL_START",{ callSid:sid, direction:"outbound", callType:"manual",
+        campaignId:null, leadId:null, fromNumber:null, toNumber:phone });
+    },1200);
+  };
+
+  document.getElementById("btnHang").onclick=()=>{ if(activeCall) activeCall.disconnect(); };
+
+  document.getElementById("btnWrap").onclick=()=>{
+    const outcome=document.getElementById("outcome").value.trim();
+    const status=document.getElementById("statusSel").value.trim();
+    const notes=document.getElementById("notes").value;
+
+    if(!outcome && !status) return alert("Outcome veya Status gir");
+    send("SUBMIT_WRAPUP",{ leadId:current.leadId, callSid:current.callSid, status, outcome, notes });
+    document.getElementById("wrapInfo").textContent="Kaydedildi ✅";
+    send("SET_PRESENCE",{status:"available"});
+  };
+</script>
+</body>
+</html>
